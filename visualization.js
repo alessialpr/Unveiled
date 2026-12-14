@@ -9,7 +9,7 @@ const classLabelConfig = {
 };
 
 const PLACEHOLDER_SIZE = 240; // le "small" di iNaturalist sono max 240px
-const IMAGE_CONCURRENCY = 16; // download in parallelo
+const IMAGE_CONCURRENCY = 24; // download in parallelo
 const FADE_IN_MS = 400;
 
 const config = {
@@ -995,7 +995,17 @@ async function loadJSONData() {
     // (serve per calcolare i limiti), poi le foto arrivano in background
     // e compaiono con una dissolvenza.
     await state.unfoldingPath.ready;
-    loadImagesWithLimit(IMAGE_CONCURRENCY);
+    // Si entra solo quando tutte le foto sono pronte (con contatore)
+    const progressEl = document.getElementById("loading-progress");
+    const total = state.images.length;
+    const progressTimer = setInterval(() => {
+      if (!progressEl) return;
+      const n = state.images.filter((i) => i.loaded || i.failed).length;
+      progressEl.textContent = `${n} / ${total} foto`;
+    }, 200);
+    await loadImagesWithLimit(IMAGE_CONCURRENCY);
+    clearInterval(progressTimer);
+    if (progressEl) progressEl.textContent = "";
     calculateContentBounds();
     centerContent(); // Ricentra SOLO al primo caricamento
     updateYearFilter();
@@ -1065,14 +1075,21 @@ function calculateContentBounds() {
   };
 }
 
+// Zoom che fa stare tutto il fiume nella larghezza dello schermo
+function fitRiverScale() {
+  // + margine perché le foto ai bordi non vengano tagliate
+  return canvas.width / (config.unfoldingPath.width + PLACEHOLDER_SIZE * 2);
+}
+const BASE_MIN_ZOOM = config.minZoom;
+function updateMinZoom() {
+  config.minZoom = Math.min(BASE_MIN_ZOOM, fitRiverScale());
+}
+
 function centerContent() {
-  const w = state.contentBounds.maxX - state.contentBounds.minX;
-  const h = state.contentBounds.maxY - state.contentBounds.minY;
-  const scaleX = canvas.width / w;
-  const scaleY = canvas.height / h;
-  state.scale = Math.min(scaleX, scaleY) * 0.9;
-  state.scale = Math.max(config.minZoom, Math.min(config.maxZoom, state.scale));
-  const cx = (state.contentBounds.minX + state.contentBounds.maxX) / 2;
+  // All'ingresso: tutto il fiume (e tutte le foto) in larghezza schermo
+  updateMinZoom();
+  state.scale = Math.max(config.minZoom, Math.min(config.maxZoom, fitRiverScale()));
+  const cx = 0; // il fiume è centrato in x = 0
   const cy = (state.contentBounds.minY + state.contentBounds.maxY) / 2;
   state.targetView = { x: cx, y: cy };
   state.currentView = { x: cx, y: cy };
@@ -1113,6 +1130,7 @@ async function loadSingleImage(imgData) {
       resolve();
     };
     img.onerror = () => {
+      imgData.failed = true;
       console.error("Error loading image:", imgData.url);
       resolve();
     };
@@ -1668,6 +1686,9 @@ function init() {
 }
 
 function handleResize() {
+  const wasFit = state.scale <= config.minZoom + 1e-6;
+  updateMinZoom();
+  if (wasFit) state.scale = config.minZoom;
   // Regola l'opacità in base alle dimensioni dello schermo
   // Non modificare più l'opacità del fiume
 }
