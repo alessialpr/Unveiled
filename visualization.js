@@ -125,7 +125,90 @@ const state = {
 };
 
 const canvas = document.getElementById("mainCanvas");
-const ctx = canvas.getContext("2d");
+const ctx = canvas.getContext("2d", { alpha: false });
+
+// --- Miniature: tutte le foto ridotte a 64px in pochi "atlanti" ---
+// A zoom basso ogni foto occupa ~20px sullo schermo: disegnarla dall'originale
+// (240px) a ogni fotogramma è lentissimo. Le miniature in un'unica texture
+// si disegnano molto più velocemente. L'originale si usa solo da vicino.
+const THUMB_SIZE = 64;
+const THUMB_CELL = THUMB_SIZE + 2; // 1px di margine per evitare sbavature
+const ATLAS_SIZE = 2048;
+const ATLAS_PER_ROW = Math.floor(ATLAS_SIZE / THUMB_CELL);
+const ATLAS_CELLS = ATLAS_PER_ROW * ATLAS_PER_ROW;
+const atlases = [];
+let atlasCount = 0;
+
+function addToAtlas(imgData, img) {
+  const idx = atlasCount++;
+  const a = Math.floor(idx / ATLAS_CELLS);
+  if (!atlases[a]) {
+    const c = document.createElement("canvas");
+    c.width = c.height = ATLAS_SIZE;
+    const actx = c.getContext("2d");
+    actx.imageSmoothingQuality = "high";
+    atlases[a] = { canvas: c, ctx: actx };
+  }
+  const cell = idx % ATLAS_CELLS;
+  const sx = (cell % ATLAS_PER_ROW) * THUMB_CELL + 1;
+  const sy = Math.floor(cell / ATLAS_PER_ROW) * THUMB_CELL + 1;
+  const r = Math.min(1, THUMB_SIZE / Math.max(img.width, img.height));
+  const sw = Math.max(1, Math.round(img.width * r));
+  const sh = Math.max(1, Math.round(img.height * r));
+  atlases[a].ctx.drawImage(img, sx, sy, sw, sh);
+  imgData.thumb = { canvas: atlases[a].canvas, sx, sy, sw, sh };
+}
+
+function drawPhoto(img, x, y, w, h) {
+  // Usa la miniatura se sullo schermo la foto è piccola
+  if (img.thumb && w * state.scale <= THUMB_SIZE * 1.25) {
+    const t = img.thumb;
+    ctx.drawImage(t.canvas, t.sx, t.sy, t.sw, t.sh, x, y, w, h);
+  } else {
+    ctx.drawImage(img.img, x, y, w, h);
+  }
+}
+
+// Ridisegna solo quando qualcosa cambia (prima: 60 volte al secondo sempre)
+function requestRedraw() {
+  state.redrawVersion = (state.redrawVersion || 0) + 1;
+}
+
+// Etichette e linee delle classi: calcolate una volta, non a ogni fotogramma
+let classGroupsCache = null;
+let classGroupsCacheKey = -1;
+function getActiveClassGroups() {
+  const key = state.filterVersion || 0;
+  if (classGroupsCache && classGroupsCacheKey === key) return classGroupsCache;
+  const groups = {};
+  state.filteredImages.forEach((img) => {
+    if (!img.active || !img.metadata.taxon_class_name) return;
+    const c = img.metadata.taxon_class_name;
+    if (!groups[c]) groups[c] = { sumY: 0, count: 0 };
+    groups[c].sumY += img.y;
+    groups[c].count++;
+  });
+  classGroupsCache = groups;
+  classGroupsCacheKey = key;
+  return groups;
+}
+let classLinePositions = null;
+function getClassLinePositions() {
+  if (classLinePositions) return classLinePositions;
+  const sums = {};
+  state.filteredImages.forEach((img) => {
+    const c = img.metadata?.taxon_class_name;
+    if (!c) return;
+    if (!sums[c]) sums[c] = { sumY: 0, count: 0 };
+    sums[c].sumY += img.y;
+    sums[c].count++;
+  });
+  classLinePositions = {};
+  Object.entries(sums).forEach(([c, g]) => {
+    classLinePositions[c] = g.sumY / g.count;
+  });
+  return classLinePositions;
+}
 const loadingOverlay = document.getElementById("loading-overlay");
 const loadingText = document.getElementById("loading-text");
 const exploreButton = document.getElementById("explore-button");
@@ -194,6 +277,7 @@ function showExploreButton() {
 function resizeCanvas() {
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
+  requestRedraw();
 }
 
 window.addEventListener("resize", resizeCanvas);
@@ -721,6 +805,8 @@ function updateFilters() {
 
     img.active = matchesKingdom && matchesClass && matchesYear;
   });
+  state.filterVersion = (state.filterVersion || 0) + 1;
+  requestRedraw();
 
   if (kingdom && kingdom !== kingdomFilter.dataset.current) {
     updateClassFilter(kingdom);
@@ -1005,6 +1091,13 @@ async function loadSingleImage(imgData) {
       imgData.img = img;
       imgData.loaded = true;
       imgData.loadedAt = performance.now();
+      state.lastImageLoadAt = imgData.loadedAt;
+      try {
+        addToAtlas(imgData, img);
+      } catch (e) {
+        /* se fallisce si usa l'originale */
+      }
+      requestRedraw();
       imgData.originalWidth = img.width * config.scaleFactor;
       imgData.originalHeight = img.height * config.scaleFactor;
       imgData.width = imgData.originalWidth;
@@ -1198,17 +1291,7 @@ function drawClassLabels() {
   ctx.textBaseline = "middle";
 
   // Raggruppa immagini per classe
-  const classGroups = {};
-  state.filteredImages.forEach((img) => {
-    if (!img.active || !img.metadata.taxon_class_name) return;
-
-    const className = img.metadata.taxon_class_name;
-    if (!classGroups[className]) {
-      classGroups[className] = { sumY: 0, count: 0 };
-    }
-    classGroups[className].sumY += img.y;
-    classGroups[className].count++;
-  });
+  const classGroups = getActiveClassGroups();
 
   // Disegna etichette
   Object.keys(classGroups).forEach((className) => {
@@ -1263,7 +1346,31 @@ function render(time) {
     state.targetView.y += state.velocity.y;
     state.velocity.x *= config.inertiaDecay;
     state.velocity.y *= config.inertiaDecay;
+    if (Math.abs(state.velocity.x) < 0.01) state.velocity.x = 0;
+    if (Math.abs(state.velocity.y) < 0.01) state.velocity.y = 0;
   }
+  if (Math.abs(state.targetView.x - state.currentView.x) < 0.05)
+    state.currentView.x = state.targetView.x;
+  if (Math.abs(state.targetView.y - state.currentView.y) < 0.05)
+    state.currentView.y = state.targetView.y;
+
+  // Se niente è cambiato dall'ultimo fotogramma, non ridisegnare
+  const frameKey = [
+    state.currentView.x,
+    state.currentView.y,
+    state.scale,
+    canvas.width,
+    canvas.height,
+    state.hoveredImage ? state.images.indexOf(state.hoveredImage) : -1,
+    state.redrawVersion || 0,
+  ].join("|");
+  const fading =
+    state.lastImageLoadAt && time - state.lastImageLoadAt < FADE_IN_MS;
+  if (frameKey === state.lastFrameKey && !fading) {
+    requestAnimationFrame(render);
+    return;
+  }
+  state.lastFrameKey = frameKey;
 
   // 3. Sfondo nero #111
   ctx.fillStyle = "#111";
@@ -1272,23 +1379,7 @@ function render(time) {
   // 4. Disegno LINEE ORIZZONTALI (spessore assoluto fisso)
   ctx.save();
 
-  const allClasses = new Set(
-    state.filteredImages
-      .filter((img) => img.metadata?.taxon_class_name)
-      .map((img) => img.metadata.taxon_class_name)
-  );
-
-  // PRIMA calcoliamo tutte le posizioni Y in coordinate mondo
-  const classPositions = {};
-  allClasses.forEach((className) => {
-    const classImages = state.filteredImages.filter(
-      (img) => img.metadata?.taxon_class_name === className
-    );
-    if (classImages.length > 0) {
-      classPositions[className] =
-        classImages.reduce((sum, img) => sum + img.y, 0) / classImages.length;
-    }
-  });
+  const classPositions = getClassLinePositions();
 
   // POI disegniamo in coordinate canvas con spessore fisso
   ctx.strokeStyle = "rgba(255, 255, 255, 0.3)";
@@ -1326,8 +1417,8 @@ function render(time) {
       const fade = Math.min(1, (time - img.loadedAt) / FADE_IN_MS);
       ctx.globalAlpha =
         (img.active ? 1.0 : config.inactiveOpacity) * Math.max(0, fade);
-      ctx.drawImage(
-        img.img,
+      drawPhoto(
+        img,
         img.x - img.width / 2,
         img.y - img.height / 2,
         img.width,
@@ -1346,8 +1437,8 @@ function render(time) {
     const scale = config.hoverScale;
     const width = state.hoveredImage.originalWidth * scale;
     const height = state.hoveredImage.originalHeight * scale;
-    ctx.drawImage(
-      state.hoveredImage.img,
+    drawPhoto(
+      state.hoveredImage,
       state.hoveredImage.x - width / 2,
       state.hoveredImage.y - height / 2,
       width,
@@ -1497,17 +1588,7 @@ function drawClassLabels() {
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
-  const classGroups = {};
-  state.filteredImages.forEach((img) => {
-    if (!img.active || !img.metadata.taxon_class_name) return;
-
-    const className = img.metadata.taxon_class_name;
-    if (!classGroups[className]) {
-      classGroups[className] = { sumY: 0, count: 0 };
-    }
-    classGroups[className].sumY += img.y;
-    classGroups[className].count++;
-  });
+  const classGroups = getActiveClassGroups();
 
   Object.keys(classGroups).forEach((className) => {
     const avgY = classGroups[className].sumY / classGroups[className].count;
@@ -1566,12 +1647,14 @@ function init() {
         (state.unfoldingPath.img.naturalHeight /
           state.unfoldingPath.img.naturalWidth);
       state.unfoldingPath.loaded = true;
+      requestRedraw();
       resolve();
     };
     state.unfoldingPath.img.onerror = resolve;
   });
   state.unfoldingPath.img.src = config.unfoldingPath.url;
 
+  if (document.fonts) document.fonts.ready.then(requestRedraw);
   loadJSONData();
   requestAnimationFrame(render);
 }
