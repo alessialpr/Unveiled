@@ -219,8 +219,8 @@ header {
   border-radius: 12px;
   width: 100%;
   max-width: 800px;
-  max-height: 90vh;
-  overflow-y: auto;
+  max-height: 92vh;
+  overflow: hidden; /* niente barra: il contenuto si adatta all'altezza */
   z-index: 1001;
   display: none;
 }
@@ -253,6 +253,8 @@ header {
 #info-panel-image {
   width: 100%;
   aspect-ratio: 4/3;
+  /* La foto si riduce per far stare titolo + mappa nello schermo */
+  max-height: calc(92vh - 4.5rem - min(130px, 16vh) - 40px);
   object-fit: cover;
   border-radius: 8px;
   background: #222;
@@ -290,6 +292,7 @@ header {
   margin-top: 10px;
   width: 100%;
   aspect-ratio: 4/1;
+  max-height: min(130px, 16vh);
   border-radius: 8px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -807,6 +810,19 @@ main {
 
   #info-panel-content {
     grid-template-columns: 1fr;
+  }
+
+  /* Su schermi stretti i dati vanno sotto la foto: si può scorrere, ma senza barra */
+  #info-panel {
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+  #info-panel::-webkit-scrollbar {
+    display: none;
+  }
+
+  #info-panel-image {
+    max-height: 45vh;
   }
 
   .metadata-tag {
