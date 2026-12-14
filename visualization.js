@@ -17,7 +17,7 @@ const config = {
   verticalSpacing: 400,
   horizontalScale: 20900,
   zoomSpeed: 0.0006,
-  dragSensitivity: 0.9,
+  dragSensitivity: 1,
   smoothFactor: 0.15,
   inertiaDecay: 0.88,
   maxZoom: 0.5,
@@ -131,7 +131,7 @@ const ctx = canvas.getContext("2d", { alpha: false });
 // A zoom basso ogni foto occupa ~20px sullo schermo: disegnarla dall'originale
 // (240px) a ogni fotogramma è lentissimo. Le miniature in un'unica texture
 // si disegnano molto più velocemente. L'originale si usa solo da vicino.
-const THUMB_SIZE = 64;
+const THUMB_SIZE = 96; // copre tutti i livelli di zoom (max 0.5 → 120px)
 const THUMB_CELL = THUMB_SIZE + 2; // 1px di margine per evitare sbavature
 const ATLAS_SIZE = 2048;
 const ATLAS_PER_ROW = Math.floor(ATLAS_SIZE / THUMB_CELL);
@@ -159,9 +159,9 @@ function addToAtlas(imgData, img) {
   imgData.thumb = { canvas: atlases[a].canvas, sx, sy, sw, sh };
 }
 
-function drawPhoto(img, x, y, w, h) {
-  // Usa la miniatura se sullo schermo la foto è piccola
-  if (img.thumb && w * state.scale <= THUMB_SIZE * 1.25) {
+function drawPhoto(img, x, y, w, h, preferOriginal) {
+  // Sempre la miniatura (veloce); l'originale solo per la foto in hover
+  if (img.thumb && !preferOriginal) {
     const t = img.thumb;
     ctx.drawImage(t.canvas, t.sx, t.sy, t.sw, t.sh, x, y, w, h);
   } else {
@@ -394,6 +394,9 @@ function setupEventListeners() {
         config.dragSensitivity;
       state.targetView.x -= dx;
       state.targetView.y -= dy;
+      // Durante il trascinamento la vista segue il mouse senza ritardo
+      state.currentView.x = state.targetView.x;
+      state.currentView.y = state.targetView.y;
       state.velocity = { x: -dx, y: -dy };
       state.lastPos = { x: e.clientX, y: e.clientY };
     }
@@ -429,7 +432,11 @@ function setupEventListeners() {
 
     state.targetView.x = worldX - mouseX / state.scale;
     state.targetView.y = worldY - mouseY / state.scale;
-  });
+    // Lo zoom resta ancorato al punto sotto il mouse, senza scivolare
+    state.currentView.x = state.targetView.x;
+    state.currentView.y = state.targetView.y;
+    state.velocity = { x: 0, y: 0 };
+  }, { passive: false });
 
   exploreButton.addEventListener("click", () => {
     document.body.classList.remove("loading"); // Aggiungi questa linea
@@ -1442,7 +1449,8 @@ function render(time) {
       state.hoveredImage.x - width / 2,
       state.hoveredImage.y - height / 2,
       width,
-      height
+      height,
+      true
     );
   }
 
