@@ -8,6 +8,10 @@ const classLabelConfig = {
   minVisibleHeight: 100, // Altezza minima per cui mostrare l'etichetta
 };
 
+const PLACEHOLDER_SIZE = 240; // le "small" di iNaturalist sono max 240px
+const IMAGE_CONCURRENCY = 16; // download in parallelo
+const FADE_IN_MS = 400;
+
 const config = {
   scaleFactor: 1,
   verticalSpacing: 400,
@@ -832,7 +836,7 @@ function updateYearFilter() {
 
 async function loadJSONData() {
   try {
-    const res = await fetch("marzenego.json");
+    const res = await fetch("marzenego.min.json");
     const data = await res.json();
     const validEntries = data.filter(
       (d) => d.longitude && d.latitude && d.taxon_class_name && d.image_url
@@ -882,9 +886,10 @@ async function loadJSONData() {
         url: d.image_url,
         img: null,
         loaded: false,
+        loadedAt: 0,
         metadata: d,
-        width: 0,
-        height: 0,
+        width: PLACEHOLDER_SIZE,
+        height: PLACEHOLDER_SIZE,
         active: true,
         originalWidth: 0,
         originalHeight: 0,
@@ -893,7 +898,11 @@ async function loadJSONData() {
 
     state.filteredImages = [...state.images];
 
-    await loadImagesWithLimit(10);
+    // Non aspettiamo più le 2890 foto: aspettiamo solo la striscia del fiume
+    // (serve per calcolare i limiti), poi le foto arrivano in background
+    // e compaiono con una dissolvenza.
+    await state.unfoldingPath.ready;
+    loadImagesWithLimit(IMAGE_CONCURRENCY);
     calculateContentBounds();
     centerContent(); // Ricentra SOLO al primo caricamento
     updateYearFilter();
@@ -926,7 +935,7 @@ function calculateContentBounds() {
 
   // Calcola bounds per le immagini
   state.filteredImages.forEach((img) => {
-    if (img.loaded && img.active) {
+    if (img.active) {
       const hw = img.width / 2;
       const hh = img.height / 2;
       minX = Math.min(minX, img.x - hw);
@@ -995,22 +1004,11 @@ async function loadSingleImage(imgData) {
     img.onload = () => {
       imgData.img = img;
       imgData.loaded = true;
+      imgData.loadedAt = performance.now();
       imgData.originalWidth = img.width * config.scaleFactor;
       imgData.originalHeight = img.height * config.scaleFactor;
       imgData.width = imgData.originalWidth;
       imgData.height = imgData.originalHeight;
-
-      // Estrai il numero dall'URL (es. da "https://example.com/12345/small.jpg" ottieni "12345")
-      const urlParts = imgData.url.split("/");
-      const imageId = urlParts[urlParts.length - 2]; // Prende la penultima parte dell'URL
-
-      console.log("Immagine caricata:", {
-        id: imageId,
-        classe: imgData.metadata.taxon_class_name,
-        regno: imgData.metadata.taxon_kingdom_name,
-        latitudine: imgData.metadata.latitude,
-        longitudine: imgData.metadata.longitude,
-      });
 
       resolve();
     };
@@ -1018,6 +1016,7 @@ async function loadSingleImage(imgData) {
       console.error("Error loading image:", imgData.url);
       resolve();
     };
+    img.decoding = "async";
     img.src = imgData.url;
   });
 }
@@ -1201,7 +1200,7 @@ function drawClassLabels() {
   // Raggruppa immagini per classe
   const classGroups = {};
   state.filteredImages.forEach((img) => {
-    if (!img.loaded || !img.active || !img.metadata.taxon_class_name) return;
+    if (!img.active || !img.metadata.taxon_class_name) return;
 
     const className = img.metadata.taxon_class_name;
     if (!classGroups[className]) {
@@ -1324,9 +1323,9 @@ function render(time) {
       isVisible(img, visibleArea) &&
       img !== state.hoveredImage
     ) {
-      ctx.save();
-      ctx.globalAlpha = img.active ? 1.0 : config.inactiveOpacity;
-      ctx.filter = img.active ? "none" : "grayscale(100%)";
+      const fade = Math.min(1, (time - img.loadedAt) / FADE_IN_MS);
+      ctx.globalAlpha =
+        (img.active ? 1.0 : config.inactiveOpacity) * Math.max(0, fade);
       ctx.drawImage(
         img.img,
         img.x - img.width / 2,
@@ -1334,9 +1333,10 @@ function render(time) {
         img.width,
         img.height
       );
-      ctx.restore();
     }
   });
+
+  ctx.globalAlpha = 1;
 
   // Immagine hover
   if (
@@ -1499,7 +1499,7 @@ function drawClassLabels() {
 
   const classGroups = {};
   state.filteredImages.forEach((img) => {
-    if (!img.loaded || !img.active || !img.metadata.taxon_class_name) return;
+    if (!img.active || !img.metadata.taxon_class_name) return;
 
     const className = img.metadata.taxon_class_name;
     if (!classGroups[className]) {
@@ -1559,13 +1559,17 @@ function init() {
 
   // Carica solo l'unfolding path
   state.unfoldingPath.img = new Image();
-  state.unfoldingPath.img.onload = () => {
-    state.unfoldingPath.actualHeight =
-      config.unfoldingPath.width *
-      (state.unfoldingPath.img.naturalHeight /
-        state.unfoldingPath.img.naturalWidth);
-    state.unfoldingPath.loaded = true;
-  };
+  state.unfoldingPath.ready = new Promise((resolve) => {
+    state.unfoldingPath.img.onload = () => {
+      state.unfoldingPath.actualHeight =
+        config.unfoldingPath.width *
+        (state.unfoldingPath.img.naturalHeight /
+          state.unfoldingPath.img.naturalWidth);
+      state.unfoldingPath.loaded = true;
+      resolve();
+    };
+    state.unfoldingPath.img.onerror = resolve;
+  });
   state.unfoldingPath.img.src = config.unfoldingPath.url;
 
   loadJSONData();

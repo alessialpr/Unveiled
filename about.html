@@ -69,7 +69,7 @@
     </main>
 
     <section class="river-map">
-      <img src="marzenego2.png" alt="fiume" />
+      <img src="marzenego2.webp" alt="fiume" width="3400" height="1517" loading="lazy" decoding="async" />
     </section>
 
     <div class="coordinates-container">
@@ -144,8 +144,12 @@
     <script>
       let currentlyOpenRow = null;
 
-      fetch("marzenego.json")
-        .then((response) => response.json())
+      // Un solo download del JSON, condiviso tra elenco specie e sfondo
+      const dataPromise = fetch("marzenego.min.json").then((response) =>
+        response.json()
+      );
+
+      dataPromise
         .then((data) => {
           const classes = {};
           const speciesImages = {};
@@ -250,8 +254,7 @@
       const maxChangeInterval = 2000;
 
       function createDynamicBackground() {
-        fetch("marzenego.json")
-          .then((response) => response.json())
+        dataPromise
           .then((data) => {
             const bgContainer = document.getElementById("backgroundImages");
 
@@ -267,7 +270,10 @@
             for (let i = 0; i < totalImageCount; i++) {
               const img = document.createElement("img");
               img.className = "bg-image hidden";
-              img.src = imageUrls[Math.floor(Math.random() * imageUrls.length)];
+              img.decoding = "async";
+              // La foto si scarica solo quando viene mostrata (vedi showImage)
+              img.dataset.src =
+                imageUrls[Math.floor(Math.random() * imageUrls.length)];
               img.style.left = `${5 + Math.random() * 90}%`;
               img.style.top = `${5 + Math.random() * 90}%`;
               bgContainer.appendChild(img);
@@ -283,6 +289,13 @@
           .catch(console.error);
       }
 
+      function showImage(img) {
+        if (img.dataset.src && img.getAttribute("src") !== img.dataset.src) {
+          img.src = img.dataset.src;
+        }
+        img.classList.remove("hidden");
+      }
+
       function showInitialImagesGradually() {
         const initialCount = Math.min(maxActiveImages, imagePool.length);
         const delayBetweenImages = 500; // ms tra un'immagine e l'altra
@@ -290,7 +303,7 @@
         for (let i = 0; i < initialCount; i++) {
           setTimeout(() => {
             const img = imagePool[i];
-            img.classList.remove("hidden");
+            showImage(img);
             activeImageCount++;
           }, i * delayBetweenImages);
         }
@@ -323,10 +336,11 @@
           img.style.top = `${5 + Math.random() * 90}%`;
         }
         if (Math.random() > 0.5) {
-          img.src = imageUrls[Math.floor(Math.random() * imageUrls.length)];
+          img.dataset.src =
+            imageUrls[Math.floor(Math.random() * imageUrls.length)];
         }
 
-        img.classList.remove("hidden");
+        showImage(img);
         activeImageCount++;
       }
 
